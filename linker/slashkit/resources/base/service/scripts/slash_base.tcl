@@ -4618,6 +4618,10 @@ proc create_root_design { parentCell } {
   # Restore current instance
   current_bd_instance $oldCurInst
 
+  # The user region's control path on ctrl_clk, the static's fixed 100 MHz (common/scripts/ctrl_clock.tcl).
+  source [file normalize [file join [file dirname [file normalize [info script]]] .. .. common scripts ctrl_clock.tcl]]
+  slash_ctrl_clock
+
   # SLASH_DEFAULT_RM=lite: a small default user region (common/scripts/default_rm_lite.tcl).
   if {[info exists ::env(SLASH_DEFAULT_RM)] && $::env(SLASH_DEFAULT_RM) eq "lite"} {
     source [file normalize [file join [file dirname [file normalize [info script]]] .. .. common scripts default_rm_lite.tcl]]

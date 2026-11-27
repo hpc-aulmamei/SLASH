@@ -78,8 +78,21 @@ proc slash_default_rm_lite {base_script} {
 
     # 2. The AXI-Lite chain: record its root, clock, reset and the endpoints that stay.
     set root  [get_bd_intf_pins -of_objects [get_bd_intf_nets -of_objects [get_bd_intf_pins smartconnect_0/S00_AXI]] -filter {MODE == Master}]
-    set clk   [get_bd_nets -of_objects [get_bd_pins smartconnect_0/aclk]]
-    set rstn  [get_bd_nets -of_objects [get_bd_pins smartconnect_0/aresetn]]
+    # With the control path on ctrl_clk (ctrl_clock.tcl) smartconnect_0 has two clocks: aclk (ctrl)
+    # on its slave side, aclk1 (user) on its master side. The first new SmartConnect keeps that
+    # split; the ones it cascades into run on the user clock, reset like the other user-clock ones.
+    set two   [expr {[get_property CONFIG.NUM_CLKS [get_bd_cells smartconnect_0]] == 2}]
+    set cclk  [get_bd_nets -of_objects [get_bd_pins smartconnect_0/aclk]]
+    set crst  [get_bd_nets -of_objects [get_bd_pins smartconnect_0/aresetn]]
+    set clk   [expr {$two ? [get_bd_nets -of_objects [get_bd_pins smartconnect_0/aclk1]] : $cclk}]
+    set rstn  $crst
+    if {$two} {
+        foreach other [get_bd_cells -quiet smartconnect_*] {
+            if {[get_property NAME $other] eq "smartconnect_0"} continue
+            set n [get_bd_nets -quiet -of_objects [get_bd_pins -quiet $other/aresetn]]
+            if {$n ne ""} { set rstn $n; break }
+        }
+    }
     set ends {}
     foreach c [get_bd_cells -quiet -filter {VLNV =~ "xilinx.com:hls:*"}] {
         set n [get_property NAME $c]
@@ -99,6 +112,9 @@ proc slash_default_rm_lite {base_script} {
     # Something still on the old SmartConnects' clock and reset nets, to join the new ones to.
     set clk_at  [lindex [concat [get_bd_pins -quiet -of_objects $clk]  [get_bd_ports -quiet -of_objects $clk]]  0]
     set rstn_at [lindex [concat [get_bd_pins -quiet -of_objects $rstn] [get_bd_ports -quiet -of_objects $rstn]] 0]
+    # the control clock and its reset by name: the reset net held only smartconnect_0 and may be gone
+    set cclk_at [get_bd_ports -quiet ctrl_clk]
+    set crst_at [get_bd_pins -quiet rst_ctrl_sync/interconnect_aresetn]
 
     # 3. A new AXI-Lite tree from the same root: 16 masters per SmartConnect, cascaded on the last.
     set src $root
@@ -108,9 +124,16 @@ proc slash_default_rm_lite {base_script} {
         set sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 lite_sc_$i]
         set here [expr {[llength $left] > 16 ? 15 : [llength $left]}]
         set nmi  [expr {[llength $left] > 16 ? 16 : $here}]
-        set_property -dict [list CONFIG.NUM_CLKS {1} CONFIG.NUM_SI {1} CONFIG.NUM_MI $nmi] $sc
-        connect_bd_net $clk_at  [get_bd_pins lite_sc_$i/aclk]
-        connect_bd_net $rstn_at [get_bd_pins lite_sc_$i/aresetn]
+        if {$two && $i == 0} {
+            set_property -dict [list CONFIG.NUM_CLKS {2} CONFIG.NUM_SI {1} CONFIG.NUM_MI $nmi] $sc
+            connect_bd_net $cclk_at [get_bd_pins lite_sc_$i/aclk]
+            connect_bd_net $clk_at  [get_bd_pins lite_sc_$i/aclk1]
+            connect_bd_net $crst_at [get_bd_pins lite_sc_$i/aresetn]
+        } else {
+            set_property -dict [list CONFIG.NUM_CLKS {1} CONFIG.NUM_SI {1} CONFIG.NUM_MI $nmi] $sc
+            connect_bd_net $clk_at  [get_bd_pins lite_sc_$i/aclk]
+            connect_bd_net $rstn_at [get_bd_pins lite_sc_$i/aresetn]
+        }
         connect_bd_intf_net $src [get_bd_intf_pins lite_sc_$i/S00_AXI]
         for {set k 0} {$k < $here} {incr k} {
             connect_bd_intf_net [get_bd_intf_pins lite_sc_$i/[format M%02d_AXI $k]] [lindex $left $k]
