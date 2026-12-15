@@ -6,10 +6,19 @@
 // in-band. Formats (bit ranges of tdata; tkeep is always all ones):
 //
 //   Data ports h2c0/h2c1 (static -> RM), c2h0/c2h1 (RM -> static), 512 bits.
-//   The beats of one stream alternate strictly between its two ports, one
-//   counter across packets: beat k of the stream goes to port k mod 2. Each
+//   The beats of one stream alternate strictly between its two ports, and each
 //   port delivers in order, so the receiver merges by the same rule.
-//
+//   h2c: every packet starts on port 0 (beat k of a packet on port k mod 2).
+//   c2h: one counter across packets (beat k of the stream on port k mod 2), and
+//   every c2h packet has an even number of NoC beats (header included;
+//   qdma_noc_rm pads), so the counter is back at port 0 after every packet.
+//   Both halves are therefore at port 0 whenever the stream is idle, and either
+//   one can be reset then (an RM reload, or a reset of the DMA clock domain with
+//   the RM kept) without the other losing step. Until 2026-12 both directions
+//   counted across packets with any packet length, and a reset of one half after
+//   an odd number of beats left the two out of step (fatal CPM5 C2H errors on
+//   the next packet). The static was changed for h2c only (an ECO of the routed
+//   NIC smart static: the h_sel LUTs); c2h is fixed by the RM's padding.
 //   H2C packet: data beats (NoC tlast 0), then one trailer (NoC tlast 1):
 //     [11:0] qid  [14:12] port_id  [15] err (OR over the packet)
 //     [47:16] mdata  [53:48] mty  [54] zero_byte  [87:56] tcrc of the last
@@ -17,7 +26,7 @@
 //   C2H packet: one header (NoC tlast 0), then data beats (NoC tlast 1 on the
 //   last):
 //     [15:0] len  [27:16] qid  [30:28] port_id  [31] marker  [32] has_cmpt
-//     [511:508] 4'hC
+//     [511:508] 4'hC   (header + data beats: an even number, see above)
 //     The static derives mty from len, the packet CRC (tcrc) and the control
 //     ECC (PG347 ECC input layout), and holds the control fields on all beats.
 //
@@ -203,7 +212,7 @@ module qdma_noc_static (
             h_sel <= 1'b0;
             h_err <= 1'b0;
         end else if (h_acc) begin
-            h_sel <= q_h2c_tlast ? h_sel : ~h_sel;
+            h_sel <= q_h2c_tlast ? 1'b0 : ~h_sel;     // the next packet starts on port 0
             h_err <= q_h2c_tlast ? 1'b0 : (h_err | q_h2c_err);
         end
     end

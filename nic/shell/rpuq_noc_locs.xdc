@@ -77,7 +77,6 @@ set_property LOC NOC_NMU512_X3Y6 [get_cells -hierarchical -filter {NAME =~ top_i
 set_property LOC NOC_NMU512_X3Y7 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/dummy_noc_m_0/inst/S00_AXIS_nmu/*/NOC_NMU512_INST}]
 set_property LOC NOC_NMU512_X3Y8 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/sl2noc_6/inst/S00_AXI_nmu/*/NOC_NMU512_INST}]
 set_property LOC NOC_NSU512_X0Y0 [get_cells -hierarchical -filter {NAME =~ top_i/static_region/noc/axi_noc_cips/inst/M00_AXI_nsu/*/NOC_NSU512_INST}]
-set_property LOC NOC_NSU512_X0Y1 [get_cells -hierarchical -filter {NAME =~ top_i/static_region/aved/qnoc_nsu/inst/M02_AXIS_nsu/*/NOC_NSU512_INST}]
 set_property LOC NOC_NSU512_X0Y10 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/dummy_noc_1/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
 set_property LOC NOC_NSU512_X0Y12 [get_cells -hierarchical -filter {NAME =~ top_i/slash/dcmac_axis_noc_s_5/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
 set_property LOC NOC_NSU512_X0Y2 [get_cells -hierarchical -filter {NAME =~ top_i/static_region/aved/qnoc_nsu/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
@@ -105,6 +104,13 @@ set_property LOC NOC_NSU512_X2Y7 [get_cells -hierarchical -filter {NAME =~ top_i
 set_property LOC NOC_NSU512_X2Y8 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/dummy_noc_7/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
 set_property LOC NOC_NSU512_X3Y10 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/axi_noc_4/inst/M00_AXI_nsu/*/NOC_NSU512_INST}]
 set_property LOC NOC_NSU512_X3Y15 [get_cells -hierarchical -filter {NAME =~ top_i/slash/dcmac_axis_noc_s_1/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
-set_property LOC NOC_NSU512_X3Y5 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/qnoc_rm_nsu/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
-set_property LOC NOC_NSU512_X3Y6 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/qnoc_rm_nsu/inst/M01_AXIS_nsu/*/NOC_NSU512_INST}]
 set_property LOC NOC_NSU512_X3Y9 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/dummy_noc_0/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
+# h2c0/h2c1 NSUs, one per NoC column, each above its static NMU (h2c0 NMU X0Y4, h2c1 NMU X1Y3).
+# On X3Y5/X3Y6 both routes crossed to column X3 over the same horizontal NoC links
+# (NPS7575_X5Y0 -> X7Y0, 16000 MB/s per channel), which capped h2c at ~128 Gb/s together.
+# Check a build with check_qnoc_noc.py impl_1/top_wrapper.ncr.
+set_property LOC NOC_NSU512_X0Y5 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/qnoc_rm_nsu/inst/M00_AXIS_nsu/*/NOC_NSU512_INST}]
+set_property LOC NOC_NSU512_X1Y8 [get_cells -hierarchical -filter {NAME =~ top_i/service_layer/qnoc_rm_nsu/inst/M01_AXIS_nsu/*/NOC_NSU512_INST}]
+# cmpt NSU in column X1. In column X0 the c2h0+c2h1+cmpt requests (12500+12500+8000 MB/s) exceed the two
+# vertical channels into the column (2 x 16000), and the solver put c2h0 and c2h1 on one link (hpin build 1).
+set_property LOC NOC_NSU512_X1Y1 [get_cells -hierarchical -filter {NAME =~ top_i/static_region/aved/qnoc_nsu/inst/M02_AXIS_nsu/*/NOC_NSU512_INST}]

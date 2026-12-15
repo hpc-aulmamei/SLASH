@@ -356,8 +356,9 @@ module tb_qdma_noc;
 
     // ---- user c2h source ----
     initial begin : c2h_src
-        integer p, nb, k, len, b;
-        reg [511:0] d, dm; reg [31:0] crc; reg [11:0] qid; reg [2:0] port; reg mk, hc; reg [5:0] mty;
+        integer p, nb, k, len, b, elen;
+        reg [511:0] d, dm; reg [31:0] crc; reg [11:0] qid; reg [2:0] port; reg mk, hc; reg [5:0] mty, emty;
+        reg pad;
         wait (rstn);
         repeat (25) @(posedge rm_clk);
         for (p = 0; perf ? 1 : (p < n_pkt); p = p + 1) begin
@@ -365,6 +366,11 @@ module tb_qdma_noc;
             len  = perf ? perf_len : (($urandom % 4 == 0) ? 1 + $urandom % 2600 : 1 + $urandom % 200);
             nb   = (len + 63) / 64;
             mty  = (64 - len % 64) % 64;
+            // qdma_noc_rm pads a packet of an even number of beats with a zero
+            // beat: the CPM sees 64 (nb + 1) bytes, the last real beat unmasked
+            pad  = (nb % 2 == 0);
+            elen = pad ? 64 * (nb + 1) : len;
+            emty = pad ? 6'd0 : mty;
             qid  = $urandom; port = $urandom; mk = $urandom; hc = $urandom;
             crc  = 32'hFFFFFFFF;
             for (k = 0; k < nb; k = k + 1) begin
@@ -374,7 +380,7 @@ module tb_qdma_noc;
                 end
                 d  = rnd512();
                 dm = d;
-                if (k == nb - 1)
+                if (k == nb - 1 && !pad)
                     for (b = 0; b < 64; b = b + 1) if (b >= 64 - mty) dm[8*b +: 8] = 8'd0;
                 crc = crc_beat(crc, dm);
                 u_c2h_tvalid        <= 1'b1;
@@ -387,7 +393,11 @@ module tb_qdma_noc;
                 u_c2h_ctrl_has_cmpt <= (k == 0) ? hc : 1'bx;
                 @(posedge rm_clk);
                 while (!u_c2h_tready) @(posedge rm_clk);
-                c2h_q.push_back('{dm, (k == nb - 1), len[15:0], qid, port, mk, hc, mty, crc});
+                c2h_q.push_back('{dm, (k == nb - 1) && !pad, elen[15:0], qid, port, mk, hc, emty, crc});
+            end
+            if (pad) begin
+                crc = crc_beat(crc, 512'd0);
+                c2h_q.push_back('{512'd0, 1'b1, elen[15:0], qid, port, mk, hc, 6'd0, crc});
             end
         end
         u_c2h_tvalid <= 1'b0;
