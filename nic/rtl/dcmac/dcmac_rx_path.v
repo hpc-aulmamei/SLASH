@@ -11,6 +11,15 @@
 //
 // The drop counters are reported in aclk as the network stack expects them:
 // rx_drop_count[11:0] bad FCS, [15:12] overflow (both wrap).
+//
+// Flow control (NIC RM build 8): the DCMAC RX has no backpressure, so a frame
+// that does not fit into the filter's buffer is lost. With fc_ctrl[0] set, the
+// port asks its DCMAC to send 802.3x global pause frames (tx_pause_req[8],
+// a level in dclk) while the buffer holds at least fc_ctrl[13:4] beats of 128 B,
+// until it is down to fc_ctrl[25:16] beats; every change is held for 16 dclk
+// cycles at least (PG369). fc_ctrl is quasi-static (written by the host
+// before the port opens). fc_status (aclk): [31:0] frames lost to overflow
+// (wraps), [32] pause requested.
 module dcmac_rx_path #(
     parameter integer FILTER_ADDR_BITS = 9      // 512 beats of 128 bytes
 ) (
@@ -41,7 +50,13 @@ module dcmac_rx_path #(
     output wire            m_axis_tvalid,
     input  wire            m_axis_tready,
 
-    output wire [15:0]     rx_drop_count
+    output wire [15:0]     rx_drop_count,
+
+    // flow control: fc_ctrl / fc_status in aclk, tx_pause_req in dclk (the
+    // DCMAC's tx_axi_clk)
+    input  wire [31:0]     fc_ctrl,
+    output wire [32:0]     fc_status,
+    output wire [8:0]      tx_pause_req
 );
     // the converter drops what we do not take; the filter takes every beat
     assign s_axis_tready = 1'b1;
@@ -50,6 +65,7 @@ module dcmac_rx_path #(
     wire [127:0]  f_tkeep;
     wire          f_tlast, f_tvalid, f_tready;
     wire [31:0]   bad_fcs_frames, overflow_frames;
+    wire [FILTER_ADDR_BITS:0] f_level;
 
     rx_fcs_filter #(
         .DATA_BITS(1024),
@@ -68,8 +84,47 @@ module dcmac_rx_path #(
         .m_tkeep(f_tkeep),
         .m_tlast(f_tlast),
         .bad_fcs_frames(bad_fcs_frames),
-        .overflow_frames(overflow_frames)
+        .overflow_frames(overflow_frames),
+        .level(f_level)
     );
+
+    // ---- XOFF on the buffer level (dclk) ----
+    wire [31:0] fc_d;
+    xpm_cdc_array_single #(
+        .DEST_SYNC_FF(3),
+        .SRC_INPUT_REG(0),
+        .WIDTH(32)
+    ) inst_cdc_fc_ctrl (
+        .src_clk(1'b0),
+        .src_in(fc_ctrl),
+        .dest_clk(dclk),
+        .dest_out(fc_d)
+    );
+
+    reg  [FILTER_ADDR_BITS:0] level_q;
+    reg                       xoff;
+    reg  [3:0]                hold;
+    wire [9:0]                hi = fc_d[13:4];
+    wire [9:0]                lo = fc_d[25:16];
+    always @(posedge dclk) begin
+        if (!dresetn) begin
+            level_q <= 0;
+            xoff <= 1'b0;
+            hold <= 4'd15;
+        end else begin
+            level_q <= f_level;
+            if (hold != 4'd0) begin
+                hold <= hold - 4'd1;
+            end else if (!xoff && fc_d[0] && level_q >= hi) begin
+                xoff <= 1'b1;
+                hold <= 4'd15;
+            end else if (xoff && (!fc_d[0] || level_q <= lo)) begin
+                xoff <= 1'b0;
+                hold <= 4'd15;
+            end
+        end
+    end
+    assign tx_pause_req = {xoff, 8'd0};
 
     xpm_fifo_axis #(
         .CLOCKING_MODE("independent_clock"),
@@ -129,13 +184,27 @@ module dcmac_rx_path #(
         .dest_out_bin(rx_drop_count[11:0])
     );
 
+    // the whole overflow count, the low 4 bits also in rx_drop_count
+    wire [31:0] ovf_a;
     xpm_cdc_gray #(
         .DEST_SYNC_FF(3),
-        .WIDTH(4)
+        .WIDTH(32)
     ) inst_cdc_overflow (
         .src_clk(dclk),
-        .src_in_bin(overflow_frames[3:0]),
+        .src_in_bin(overflow_frames),
         .dest_clk(aclk),
-        .dest_out_bin(rx_drop_count[15:12])
+        .dest_out_bin(ovf_a)
     );
+    assign rx_drop_count[15:12] = ovf_a[3:0];
+
+    xpm_cdc_single #(
+        .DEST_SYNC_FF(3),
+        .SRC_INPUT_REG(1)
+    ) inst_cdc_xoff (
+        .src_clk(dclk),
+        .src_in(xoff),
+        .dest_clk(aclk),
+        .dest_out(fc_status[32])
+    );
+    assign fc_status[31:0] = ovf_a;
 endmodule

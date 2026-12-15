@@ -16,6 +16,15 @@
 // 512 bits at 391 MHz carry 200.2 Gb/s, just above the 200G line. The packet
 // FIFO stays in aclk: its read-side logic in packet mode is too deep for
 // 391 MHz.
+//
+// Flow control (NIC RM build 8): the DCMAC terminates received 802.3x pause
+// frames but does not stop its own TX; it reports the pause on rx_pause_req
+// (dclk, the DCMAC's rx_axi_clk), one bus for all its ports, time-multiplexed
+// by rx_pause_req_id (NIC RM build 10). With fc_ctrl[1] set, no new frame starts
+// towards the DCMAC while port 0's rx_pause_req[8] (taken when rx_pause_req_id
+// is 0) is up; a frame already started finishes. rx_pause_ack follows
+// rx_pause_req (only used if the DCMAC is set to wait for it). tx_paused
+// (aclk): TX held.
 module dcmac_tx_path #(
     parameter integer FIFO_DEPTH = 128          // beats of 128 bytes, a few 4 KiB frames
 ) (
@@ -43,7 +52,15 @@ module dcmac_tx_path #(
     output wire [63:0]     m_axis_tkeep,
     output wire            m_axis_tlast,
     output wire            m_axis_tvalid,
-    input  wire            m_axis_tready
+    input  wire            m_axis_tready,
+
+    // flow control: rx_pause_* in dclk, fc_ctrl / tx_paused in aclk
+    input  wire [8:0]      rx_pause_req,
+    input  wire [2:0]      rx_pause_req_id,
+    output wire [8:0]      rx_pause_ack,
+    output wire [2:0]      rx_pause_ack_id,
+    input  wire [31:0]     fc_ctrl,
+    output wire            tx_paused
 );
     localparam integer MIN_BYTES = 60;
 
@@ -157,6 +174,51 @@ module dcmac_tx_path #(
         .m_tready(w_tready)
     );
 
+    // ---- pause: hold the next frame start (dclk) ----
+    wire honor;
+    xpm_cdc_single #(
+        .DEST_SYNC_FF(3),
+        .SRC_INPUT_REG(0)
+    ) inst_cdc_honor (
+        .src_clk(1'b0),
+        .src_in(fc_ctrl[1]),
+        .dest_clk(dclk),
+        .dest_out(honor)
+    );
+    reg  pause_q, in_frame;
+    wire g_ready;
+    wire hold_start = pause_q && !in_frame;
+    always @(posedge dclk) begin
+        if (!dresetn) begin
+            pause_q <= 1'b0;
+            in_frame <= 1'b0;
+        end else begin
+            // rx_pause_req is time-multiplexed over the DCMAC's ports: it is
+            // port rx_pause_req_id's state in this cycle. Take port 0's state
+            // in its cycles and keep it in between (build 9 sampled it every
+            // cycle and held TX for about a tenth of the XOFF time).
+            if (!honor)
+                pause_q <= 1'b0;
+            else if (rx_pause_req_id == 3'd0)
+                pause_q <= rx_pause_req[8];
+            if (w_tvalid && w_tready)
+                in_frame <= !w_tlast;
+        end
+    end
+    assign w_tready = g_ready && !hold_start;
+    assign rx_pause_ack = rx_pause_req;
+    assign rx_pause_ack_id = rx_pause_req_id;
+
+    xpm_cdc_single #(
+        .DEST_SYNC_FF(3),
+        .SRC_INPUT_REG(1)
+    ) inst_cdc_paused (
+        .src_clk(dclk),
+        .src_in(hold_start),
+        .dest_clk(aclk),
+        .dest_out(tx_paused)
+    );
+
     // full register slice in front of the DCMAC (tx_ready is combinational there)
     axis_skid #(
         .DATA_BITS(512 + 64 + 1),
@@ -164,8 +226,8 @@ module dcmac_tx_path #(
     ) inst_skid (
         .clk(dclk),
         .resetn(dresetn),
-        .s_valid(w_tvalid),
-        .s_ready(w_tready),
+        .s_valid(w_tvalid && !hold_start),
+        .s_ready(g_ready),
         .s_data({w_tlast, w_tkeep, w_tdata}),
         .m_valid(m_axis_tvalid),
         .m_ready(m_axis_tready),

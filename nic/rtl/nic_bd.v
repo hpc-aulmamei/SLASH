@@ -94,9 +94,15 @@ module nic_bd #(
     input  wire [15:0]  rx0_drop_count,
     output wire [15:0]  phy0_ctrl,
     input  wire [15:0]  phy0_status,
+    output wire [31:0]  fc0_ctrl,
+    input  wire [32:0]  fc0_rx,
+    input  wire         fc0_txp,
     input  wire [15:0]  rx1_drop_count,
     output wire [15:0]  phy1_ctrl,
     input  wire [15:0]  phy1_status,
+    output wire [31:0]  fc1_ctrl,
+    input  wire [32:0]  fc1_rx,
+    input  wire         fc1_txp,
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 rstn RST" *)
     (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
     input  wire         rstn,
@@ -124,9 +130,9 @@ module nic_bd #(
     wire rst_n = rst_pipe[2];
 
     // qdma_noc_rm <-> qnoc_lb
-    wire [511:0] h2c_tdata;  wire h2c_tvalid, h2c_tready, h2c_tlast, h2c_err, h2c_zero_byte;
+    wire [1023:0] h2c_tdata; wire h2c_thi, h2c_tvalid, h2c_tready, h2c_tlast, h2c_err, h2c_zero_byte;
     wire [11:0]  h2c_qid;    wire [2:0] h2c_port_id;  wire [31:0] h2c_mdata, h2c_tcrc;  wire [5:0] h2c_mty;
-    wire [511:0] c2h_tdata;  wire c2h_tvalid, c2h_tready, c2h_tlast, c2h_has_cmpt;
+    wire [1023:0] c2h_tdata; wire c2h_thi, c2h_tvalid, c2h_tready, c2h_tlast, c2h_has_cmpt;
     wire [15:0]  c2h_len;    wire [11:0] c2h_qid;
     wire [511:0] cmpt_data;  wire cmpt_tvalid, cmpt_tready;  wire [1:0] cmpt_size;
     wire [12:0]  cmpt_qid;   wire [15:0] cmpt_pkt_id;
@@ -135,13 +141,14 @@ module nic_bd #(
     wire [11:0] dsc_qid;  wire [15:0] dsc_avl, dsc_pidx;  wire [2:0] dsc_port_id;
     wire qsts_vld;  wire [7:0] qsts_op;  wire [63:0] qsts_data;  wire [2:0] qsts_port_id;  wire [12:0] qsts_qid;
     wire evt_overflow;  wire irq_ack, irq_fail, crdt_rdy;  wire [0:0] noc_status;
+    wire [287:0] noc_dbg;
 
-    qdma_noc_rm u_noc (
+    qdma_noc_rm #(.WIDE(1)) u_noc (
         .clk(clk), .rstn(rst_n),
-        .u_h2c_tdata(h2c_tdata), .u_h2c_tvalid(h2c_tvalid), .u_h2c_tready(h2c_tready), .u_h2c_tlast(h2c_tlast),
+        .u_h2c_tdata(h2c_tdata), .u_h2c_thi(h2c_thi), .u_h2c_tvalid(h2c_tvalid), .u_h2c_tready(h2c_tready), .u_h2c_tlast(h2c_tlast),
         .u_h2c_qid(h2c_qid), .u_h2c_port_id(h2c_port_id), .u_h2c_err(h2c_err), .u_h2c_mdata(h2c_mdata),
         .u_h2c_mty(h2c_mty), .u_h2c_zero_byte(h2c_zero_byte), .u_h2c_tcrc(h2c_tcrc),
-        .u_c2h_tdata(c2h_tdata), .u_c2h_tvalid(c2h_tvalid), .u_c2h_tready(c2h_tready), .u_c2h_tlast(c2h_tlast),
+        .u_c2h_tdata(c2h_tdata), .u_c2h_thi(c2h_thi), .u_c2h_tvalid(c2h_tvalid), .u_c2h_tready(c2h_tready), .u_c2h_tlast(c2h_tlast),
         .u_c2h_ctrl_len(c2h_len), .u_c2h_ctrl_qid(c2h_qid), .u_c2h_ctrl_port_id(3'd0),
         .u_c2h_ctrl_marker(1'b0), .u_c2h_ctrl_has_cmpt(c2h_has_cmpt),
         .u_cmpt_data(cmpt_data), .u_cmpt_tvalid(cmpt_tvalid), .u_cmpt_tready(cmpt_tready),
@@ -173,28 +180,30 @@ module nic_bd #(
         .m_cmpt_tkeep(m_cmpt_tkeep), .m_cmpt_tlast(m_cmpt_tlast),
         .m_cmd_tvalid(m_cmd_tvalid), .m_cmd_tready(m_cmd_tready), .m_cmd_tdata(m_cmd_tdata),
         .m_cmd_tkeep(m_cmd_tkeep), .m_cmd_tlast(m_cmd_tlast),
-        .status(noc_status));
+        .status(noc_status), .dbg(noc_dbg));
 
     nic_core #(.BUILD(BUILD)) u_nic (
         .clk(clk), .rstn(rst_n),
-        .h2c_tdata(h2c_tdata), .h2c_tvalid(h2c_tvalid), .h2c_tready(h2c_tready), .h2c_tlast(h2c_tlast),
+        .h2c_tdata(h2c_tdata), .h2c_thi(h2c_thi), .h2c_tvalid(h2c_tvalid), .h2c_tready(h2c_tready), .h2c_tlast(h2c_tlast),
         .h2c_qid(h2c_qid), .h2c_err(h2c_err), .h2c_mty(h2c_mty), .h2c_zero_byte(h2c_zero_byte),
-        .c2h_tdata(c2h_tdata), .c2h_tvalid(c2h_tvalid), .c2h_tready(c2h_tready), .c2h_tlast(c2h_tlast),
+        .c2h_tdata(c2h_tdata), .c2h_thi(c2h_thi), .c2h_tvalid(c2h_tvalid), .c2h_tready(c2h_tready), .c2h_tlast(c2h_tlast),
         .c2h_ctrl_len(c2h_len), .c2h_ctrl_qid(c2h_qid), .c2h_ctrl_has_cmpt(c2h_has_cmpt),
         .cmpt_data(cmpt_data), .cmpt_tvalid(cmpt_tvalid), .cmpt_tready(cmpt_tready), .cmpt_size(cmpt_size),
         .cmpt_qid(cmpt_qid), .cmpt_wait_pld_pkt_id(cmpt_pkt_id),
         .c2h_sts_valid(sts_valid), .c2h_sts_drop(sts_drop), .c2h_sts_error(sts_error), .c2h_sts_qid(sts_qid),
-        .evt_overflow(evt_overflow), .noc_status(noc_status[0]),
+        .evt_overflow(evt_overflow), .noc_status(noc_status[0]), .noc_dbg(noc_dbg),
         .rx0_tdata(s_rx0_tdata), .rx0_tkeep(s_rx0_tkeep), .rx0_tlast(s_rx0_tlast),
         .rx0_tvalid(s_rx0_tvalid), .rx0_tready(s_rx0_tready),
         .tx0_tdata(m_tx0_tdata), .tx0_tkeep(m_tx0_tkeep), .tx0_tlast(m_tx0_tlast),
         .tx0_tvalid(m_tx0_tvalid), .tx0_tready(m_tx0_tready),
         .rx0_drop_count(rx0_drop_count), .phy0_ctrl(phy0_ctrl), .phy0_status(phy0_status),
+        .fc0_ctrl(fc0_ctrl), .fc0_rx(fc0_rx), .fc0_txp(fc0_txp),
         .rx1_tdata(s_rx1_tdata), .rx1_tkeep(s_rx1_tkeep), .rx1_tlast(s_rx1_tlast),
         .rx1_tvalid(s_rx1_tvalid), .rx1_tready(s_rx1_tready),
         .tx1_tdata(m_tx1_tdata), .tx1_tkeep(m_tx1_tkeep), .tx1_tlast(m_tx1_tlast),
         .tx1_tvalid(m_tx1_tvalid), .tx1_tready(m_tx1_tready),
         .rx1_drop_count(rx1_drop_count), .phy1_ctrl(phy1_ctrl), .phy1_status(phy1_status),
+        .fc1_ctrl(fc1_ctrl), .fc1_rx(fc1_rx), .fc1_txp(fc1_txp),
         .s_axil_awaddr(s_axil_awaddr), .s_axil_awvalid(s_axil_awvalid), .s_axil_awready(s_axil_awready),
         .s_axil_wdata(s_axil_wdata), .s_axil_wvalid(s_axil_wvalid), .s_axil_wready(s_axil_wready),
         .s_axil_bresp(s_axil_bresp), .s_axil_bvalid(s_axil_bvalid), .s_axil_bready(s_axil_bready),

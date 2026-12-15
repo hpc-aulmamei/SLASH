@@ -459,10 +459,13 @@ def cmd_regs(lb, args):
 #   1962D4FF...  netdev b4, libqdma 0006 CPM5 error processing (2026-11-17)
 #                (b2-b4: the netdevs leak one page per received frame; raw path fine)
 #   241447E7...  netdev b5, RX page leak fixed (2026-11-17)
+#   9B2DA316...  netdev b6, queues 240..255, RSS / RX checksum / jumbo with nic_core
+#                0x00010004, TSO and TX checksum in the copy, zero-copy RX (2026-11-17)
 ST_FIXED_SRCVERSIONS = {"77FD64BB49F8D1397BDCF25", "086CFCC7255A07708F853DA",
                         "7E25FA7788B2723EBD3114D", "10ADD72C8CE680DADB1EA99",
                         "84C3E3F2F990733DD596B8C", "B0ED7CD5BB315BE2F736316",
-                        "1962D4FFA7ECC6B507FD799", "241447E7926736F50B9EB8A"}
+                        "1962D4FFA7ECC6B507FD799", "241447E7926736F50B9EB8A",
+                        "9B2DA3163EC7B5873504187"}
 
 
 def check_st_driver(force):
@@ -473,6 +476,11 @@ def check_st_driver(force):
     except OSError:
         sys.exit("slash module not loaded")
     if v in ST_FIXED_SRCVERSIONS:
+        return
+    # A srcversion depends on the kernel headers it was built against, so a slash-nic module
+    # built on another host has its own. Driver b6 and later (slash-nic tree, ST fix included)
+    # are recognised by their nic_rx_ring_idx parameter.
+    if os.path.exists("/sys/module/slash/parameters/nic_rx_ring_idx"):
         return
     msg = (f"slash srcversion {v} is not a known ST-fixed build ({', '.join(sorted(ST_FIXED_SRCVERSIONS))}).\n"
            "The stock driver corrupts host memory on ST C2H. Load the fixed module "

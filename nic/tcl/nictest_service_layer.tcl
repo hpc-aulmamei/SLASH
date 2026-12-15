@@ -67,6 +67,9 @@ proc nic_ports {mi} {
         connect_bd_net [get_bd_pins $hier/rx_drop_count] [get_bd_pins nic/rx${p}_drop_count]
         connect_bd_net [get_bd_pins nic/phy${p}_ctrl] [get_bd_pins $hier/phy_ctrl]
         connect_bd_net [get_bd_pins $hier/phy_status] [get_bd_pins nic/phy${p}_status]
+        connect_bd_net [get_bd_pins nic/fc${p}_ctrl] [get_bd_pins $hier/fc_ctrl]
+        connect_bd_net [get_bd_pins $hier/fc_rx_status] [get_bd_pins nic/fc${p}_rx]
+        connect_bd_net [get_bd_pins $hier/fc_tx_paused] [get_bd_pins nic/fc${p}_txp]
 
         connect_bd_intf_net [get_bd_intf_pins sl_xbar/M[format %02d [expr {$mi + $p}]]_AXI] \
             [get_bd_intf_pins $hier/s_axi]
@@ -143,7 +146,7 @@ proc nictest_service_layer {} {
         # nic: its NoC stream ports carry the stub's names, gen_service_layer.py
         # wires them to the NoC endpoints and connects service_clk and the reset
         create_bd_cell -type module -reference nic_bd nic
-        set_property CONFIG.BUILD 6 [get_bd_cells nic]
+        set_property CONFIG.BUILD 15 [get_bd_cells nic]
         connect_bd_intf_net [get_bd_intf_pins sl_xbar/M01_AXI] [get_bd_intf_pins nic/s_axil]
         assign_bd_address -offset 0x020304000000 -range 0x00010000 \
             -target_address_space [get_bd_addr_spaces S_AXILITE_INI] \

@@ -33,6 +33,9 @@ proc create_hier_cell_datapath_rx { parentCell nameHier {dcmac_index 0} } {
     create_bd_pin -dir I -type clk dclk
     create_bd_pin -dir I -type rst dresetn
     create_bd_pin -dir O -from 15 -to 0 rx_drop_count
+    create_bd_pin -dir I -from 31 -to 0 fc_ctrl
+    create_bd_pin -dir O -from 32 -to 0 fc_status
+    create_bd_pin -dir O -from 8 -to 0 tx_pause_req
 
     set rx [create_bd_cell -type module -reference dcmac_rx_path rx_path]
 
@@ -43,6 +46,9 @@ proc create_hier_cell_datapath_rx { parentCell nameHier {dcmac_index 0} } {
     connect_bd_net [get_bd_pins aclk] [get_bd_pins rx_path/aclk]
     connect_bd_net [get_bd_pins aresetn] [get_bd_pins rx_path/aresetn]
     connect_bd_net [get_bd_pins rx_path/rx_drop_count] [get_bd_pins rx_drop_count]
+    connect_bd_net [get_bd_pins fc_ctrl] [get_bd_pins rx_path/fc_ctrl]
+    connect_bd_net [get_bd_pins rx_path/fc_status] [get_bd_pins fc_status]
+    connect_bd_net [get_bd_pins rx_path/tx_pause_req] [get_bd_pins tx_pause_req]
 
     current_bd_instance $oldCurInst
 }
@@ -59,6 +65,12 @@ proc create_hier_cell_datapath_tx { parentCell nameHier {dcmac_index 0} } {
     create_bd_pin -dir I -type rst aresetn
     create_bd_pin -dir I -type clk dclk
     create_bd_pin -dir I -type rst dresetn
+    create_bd_pin -dir I -from 31 -to 0 fc_ctrl
+    create_bd_pin -dir I -from 8 -to 0 rx_pause_req
+    create_bd_pin -dir I -from 2 -to 0 rx_pause_req_id
+    create_bd_pin -dir O -from 8 -to 0 rx_pause_ack
+    create_bd_pin -dir O -from 2 -to 0 rx_pause_ack_id
+    create_bd_pin -dir O tx_paused
 
     set tx [create_bd_cell -type module -reference dcmac_tx_path tx_path]
 
@@ -68,6 +80,12 @@ proc create_hier_cell_datapath_tx { parentCell nameHier {dcmac_index 0} } {
     connect_bd_net [get_bd_pins aresetn] [get_bd_pins tx_path/aresetn]
     connect_bd_net [get_bd_pins dclk] [get_bd_pins tx_path/dclk]
     connect_bd_net [get_bd_pins dresetn] [get_bd_pins tx_path/dresetn]
+    foreach pin {fc_ctrl rx_pause_req rx_pause_req_id} {
+        connect_bd_net [get_bd_pins $pin] [get_bd_pins tx_path/$pin]
+    }
+    foreach pin {rx_pause_ack rx_pause_ack_id tx_paused} {
+        connect_bd_net [get_bd_pins tx_path/$pin] [get_bd_pins $pin]
+    }
 
     current_bd_instance $oldCurInst
 }
@@ -240,6 +258,82 @@ proc nic_connect_dcmac_extra {qsfp dcmac_index uclk} {
     if {[info exists nic(dynamic)] && $nic(dynamic)} {
         nic_dynamic_rate $qsfp $dcmac_index
     }
+    nic_flow_control $qsfp $dcmac_index
+}
+
+# 802.3x global pause on port 0 of this DCMAC (NIC RM build 8). The DCMAC sends
+# pause frames while tx_pause_req_0[8] is up (dcmac_rx_path: its RX buffer is
+# filling) and terminates received ones, reporting them on rx_pause_req
+# (dcmac_tx_path holds TX frame starts; the DCMAC does not stop its own TX).
+# All of it in the DCMAC's axis clock (tx_axi_clk = rx_axi_clk = the
+# datapaths' dclk). The pause quanta, refresh timer and RX pause processing
+# are DCMAC registers the host sets (nic_raw.py pause); nic_core's PAUSE_CTRL
+# turns the datapath side on.
+proc nic_flow_control {qsfp dcmac_index} {
+    set dw $qsfp/dcmac_wrapper
+    set dc [get_bd_cells $dw/dcmac_$dcmac_index]
+    foreach c {C0 C1} {
+        foreach d {TX RX} {
+            if {[catch {set_property CONFIG.MAC_PORT0_${d}_FLOW_${c} 1 $dc} err]} {
+                puts "nic_flow_control: $dc MAC_PORT0_${d}_FLOW_${c}: $err"
+            }
+        }
+    }
+    foreach d {TX RX} {
+        if {[get_property CONFIG.MAC_PORT0_${d}_FLOW_C0 $dc] ne 1} {
+            error "nic_flow_control: $dc MAC_PORT0_${d}_FLOW_C0 is [get_property CONFIG.MAC_PORT0_${d}_FLOW_C0 $dc], not 1"
+        }
+    }
+    foreach pin {tx_pause_req_0 rx_pause_req rx_pause_req_id rx_pause_ack rx_pause_ack_id} {
+        if {[llength [get_bd_pins -quiet $dc/$pin]] != 1} {
+            error "nic_flow_control: $dc has no pin $pin with flow control on"
+        }
+        set net [get_bd_nets -quiet -of_objects [get_bd_pins $dc/$pin]]
+        if {$net ne ""} { disconnect_bd_net $net [get_bd_pins $dc/$pin] }
+    }
+    create_bd_pin -dir I -from 8 -to 0 $dw/tx_pause_req
+    create_bd_pin -dir O -from 8 -to 0 $dw/rx_pause_req
+    create_bd_pin -dir O -from 2 -to 0 $dw/rx_pause_req_id
+    create_bd_pin -dir I -from 8 -to 0 $dw/rx_pause_ack
+    create_bd_pin -dir I -from 2 -to 0 $dw/rx_pause_ack_id
+    connect_bd_net [get_bd_pins $dw/tx_pause_req] [get_bd_pins $dc/tx_pause_req_0]
+    connect_bd_net [get_bd_pins $dc/rx_pause_req] [get_bd_pins $dw/rx_pause_req]
+    connect_bd_net [get_bd_pins $dc/rx_pause_req_id] [get_bd_pins $dw/rx_pause_req_id]
+    connect_bd_net [get_bd_pins $dw/rx_pause_ack] [get_bd_pins $dc/rx_pause_ack]
+    connect_bd_net [get_bd_pins $dw/rx_pause_ack_id] [get_bd_pins $dc/rx_pause_ack_id]
+    # The DCMAC sends a global pause for tx_pause_req[8] and reports one received on
+    # rx_pause_req[8] only with ctl_tx/rx_pause_enable[8] set. These are input pins of
+    # the IP (one pair per port, c0 = port 0), not registers; left open they are 0
+    # (build 8 on hardware: XOFF held for seconds, not one pause frame sent). Bit 8
+    # only (global pause); the RM gates sending and honouring with PAUSE_CTRL.
+    foreach d {tx rx} {
+        set pin [get_bd_pins -quiet $dc/c0_ctl_${d}_pause_enable]
+        if {[llength $pin] != 1} {
+            error "nic_flow_control: $dc has no pin c0_ctl_${d}_pause_enable"
+        }
+        set net [get_bd_nets -quiet -of_objects $pin]
+        if {$net ne ""} { disconnect_bd_net $net $pin }
+        set k [create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 $dw/${d}_pause_enable]
+        set_property -dict [list CONFIG.CONST_WIDTH {9} CONFIG.CONST_VAL {256}] $k
+        connect_bd_net [get_bd_pins $k/dout] $pin
+    }
+
+    set rx $qsfp/datapath_rx_${dcmac_index}
+    set tx $qsfp/datapath_tx_${dcmac_index}
+    connect_bd_net [get_bd_pins $rx/tx_pause_req] [get_bd_pins $dw/tx_pause_req]
+    connect_bd_net [get_bd_pins $dw/rx_pause_req] [get_bd_pins $tx/rx_pause_req]
+    connect_bd_net [get_bd_pins $dw/rx_pause_req_id] [get_bd_pins $tx/rx_pause_req_id]
+    connect_bd_net [get_bd_pins $tx/rx_pause_ack] [get_bd_pins $dw/rx_pause_ack]
+    connect_bd_net [get_bd_pins $tx/rx_pause_ack_id] [get_bd_pins $dw/rx_pause_ack_id]
+
+    # host side (nic_core, aclk)
+    create_bd_pin -dir I -from 31 -to 0 $qsfp/fc_ctrl
+    create_bd_pin -dir O -from 32 -to 0 $qsfp/fc_rx_status
+    create_bd_pin -dir O $qsfp/fc_tx_paused
+    connect_bd_net [get_bd_pins $qsfp/fc_ctrl] [get_bd_pins $rx/fc_ctrl] [get_bd_pins $tx/fc_ctrl]
+    connect_bd_net [get_bd_pins $rx/fc_status] [get_bd_pins $qsfp/fc_rx_status]
+    connect_bd_net [get_bd_pins $tx/tx_paused] [get_bd_pins $qsfp/fc_tx_paused]
+    puts "nic_flow_control: 802.3x pause on $dc port 0, c0_ctl_tx/rx_pause_enable 0x100 (C0 TX/RX flow [get_property CONFIG.MAC_PORT0_TX_FLOW_C0 $dc]/[get_property CONFIG.MAC_PORT0_RX_FLOW_C0 $dc], C1 [get_property -quiet CONFIG.MAC_PORT0_TX_FLOW_C1 $dc]/[get_property -quiet CONFIG.MAC_PORT0_RX_FLOW_C1 $dc])"
 }
 
 # 200G / 100G at runtime on the one port of this DCMAC: Dynamic Configuration

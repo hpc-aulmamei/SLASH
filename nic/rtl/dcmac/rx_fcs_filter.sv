@@ -31,7 +31,8 @@ module rx_fcs_filter #(
     output wire                     m_tlast,
 
     output reg  [31:0]              bad_fcs_frames,
-    output reg  [31:0]              overflow_frames
+    output reg  [31:0]              overflow_frames,
+    output wire [ADDR_BITS:0]       level      // beats held, including the frame coming in
 );
     localparam integer W = DATA_BITS + DATA_BITS / 8 + 1;
     localparam integer DEPTH = 1 << ADDR_BITS;
@@ -43,6 +44,7 @@ module rx_fcs_filter #(
 
     wire [ADDR_BITS:0] used = wr_ptr - rd_ptr;
     wire fits = used != DEPTH[ADDR_BITS:0];
+    assign level = used;
     wire write = s_tvalid && fits && !frame_bad;
     wire lost = s_tvalid && (!fits || frame_bad);
 

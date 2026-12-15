@@ -62,15 +62,21 @@ ETYPE = 0x88B5                       # IEEE local experimental
 
 # global registers
 G = dict(ID=0x000, VERSION=0x004, SCRATCH=0x008, BUILD=0x00C, CTRL=0x020, PKT_ID=0x024, MAX_LEN=0x028,
-         CMPT_SIZE=0x02C, EVT=0x060)
+         CMPT_SIZE=0x02C, EVT=0x060, FEATURES=0x064)    # FEATURES: nic_core 0x00010004 and later
+V_RSS = 0x00010004                   # RX_QCNT, FEATURES, RSS / checksum in the completion, PCTRL resets to 0
+V_PAUSE = 0x00010005                 # 802.3x pause (PAUSE_CTRL), RX_OVF, RXQ_PEAK, flow and stall counters
+FEATURE_BITS = ["rss", "rx_csum", "jumbo", "pause"]
 G64 = dict(CYCLES=0x010, H2C_NOPORT=0x030, H2C_ZERO=0x038, STS_OK=0x040, STS_DROP=0x048, STS_ERR=0x050,
            CMPT_SENT=0x058)
+G64_PAUSE = dict(C2H_STALL=0x068, CMPT_STALL=0x070, CMPT_WAIT=0x078)   # nic_core 0x00010005 and later
 # per-port registers at 0x100 + 0x100 * p
 P = dict(PCTRL=0x00, RX_QID=0x04, TX_QBASE=0x08, TX_QCNT=0x0C, MAC_LO=0x10, MAC_HI=0x14, PHY_CTRL=0x18,
-         PHY_STATUS=0x1C, RX_DROPS=0x20)
+         PHY_STATUS=0x1C, RX_DROPS=0x20, RX_QCNT=0x24,   # RX_QCNT: nic_core 0x00010004 and later
+         PAUSE_CTRL=0x28, RX_OVF=0x2C, RXQ_PEAK=0x30)    # nic_core 0x00010005 and later
 P64 = dict(TX_FRAMES=0x40, TX_BYTES=0x48, RX_FRAMES=0x50, RX_BYTES=0x58, RX_HOST=0x60, RX_FILTERED=0x68,
            RX_TOOLONG=0x70, HAIRPIN=0x78, TX_H2C=0x80, TX_DROP=0x88, C2H_DROP=0x90,
            RX_MALFORMED=0x98)          # RX_MALFORMED: nic_core VERSION 0x00010001 and later
+P64_PAUSE = dict(XOFF_CYC=0xA0, PAUSED_CYC=0xA8)  # nic_core 0x00010005 and later
 PCTRL_BITS = ["rx_en", "tx_en", "promisc", "hairpin", "swap"]
 
 # PHY_CTRL / PHY_STATUS (rtl/dcmac/dcmac_phy_ctl.v)
@@ -95,9 +101,10 @@ RATE = {100: 0, 200: 1}
 FEC_MODE = {"rs528": 0b00101, "rs544": 0b00100, "rs544-200g": 0b01000, "none": 0b00000}
 DCMAC_RX = [("total_packets", 0x10), ("good_packets", 0x18), ("total_bytes", 0x00), ("small", 0x20),
             ("bad_code", 0x28), ("bad_fcs", 0x30), ("packet_bad_fcs", 0x38), ("stomped_fcs", 0x40),
-            ("truncated", 0x48), ("toolong", 0xB0), ("jabber", 0xC0), ("oversize", 0xC8)]
+            ("truncated", 0x48), ("toolong", 0xB0), ("jabber", 0xC0), ("oversize", 0xC8),
+            ("pause", 0xF0)]          # C0_STAT_RX_PAUSE (802.3x pause frames received)
 DCMAC_TX = [("total_packets", 0x10), ("good_packets", 0x18), ("total_bytes", 0x00),
-            ("frame_error", 0x20), ("bad_fcs", 0x28)]
+            ("frame_error", 0x20), ("bad_fcs", 0x28), ("pause", 0xB8)]   # C0_STAT_TX_PAUSE
 
 
 def rd64(rd, off):
@@ -131,6 +138,9 @@ class Port:
 
     def c(self, name):
         return rd64(lambda o: self.bar.rd(self.base + o), P64[name])
+
+    def c64(self, off):
+        return rd64(lambda o: self.bar.rd(self.base + o), off)
 
     def counters(self):
         return {k: self.c(k) for k in P64}
@@ -265,6 +275,9 @@ class Nic:
     def c(self, name):
         return rd64(lambda o: self.bar.rd(NIC + o), G64[name])
 
+    def c64(self, off):
+        return rd64(lambda o: self.bar.rd(NIC + o), off)
+
     def check_id(self):
         v = self.rd("ID")
         if v != NIC_ID:
@@ -277,19 +290,32 @@ class Nic:
 # ---------------------------------------------------------------- commands
 def cmd_status(nic, args):
     nic.check_id()
-    print(f"nic_core version 0x{nic.rd('VERSION'):08x} build {nic.rd('BUILD')}; max_len {nic.rd('MAX_LEN')},"
+    ver = nic.rd('VERSION')
+    feat = ""
+    if ver >= V_RSS:
+        f = nic.rd('FEATURES')
+        feat = ", features " + (" ".join(n for i, n in enumerate(FEATURE_BITS) if f >> i & 1) or "-")
+    print(f"nic_core version 0x{ver:08x} build {nic.rd('BUILD')}; max_len {nic.rd('MAX_LEN')},"
           f" cmpt_size {nic.rd('CMPT_SIZE')}, next pkt id {nic.rd('PKT_ID')}, evt 0x{nic.rd('EVT'):x}"
-          " (bit 0 event overflow, bit 1 framing error)")
+          f" (bit 0 event overflow, bit 1 framing error){feat}")
     print("  " + ", ".join(f"{k} {nic.c(k)}" for k in G64))
+    if ver >= V_PAUSE:
+        print("  " + ", ".join(f"{k} {nic.c64(o)}" for k, o in G64_PAUSE.items()))
     for pt in nic.ports:
         pc = pt.rd("PCTRL")
         flags = " ".join(n for i, n in enumerate(PCTRL_BITS) if pc >> i & 1) or "-"
         d = pt.rd("RX_DROPS")
-        print(f"port {pt.p} (QSFP{QSFP[pt.p]}): mac {mac_str(pt.mac())}, {flags}; rx_qid {pt.rd('RX_QID')},"
+        rxq = f"{pt.rd('RX_QID')} x {pt.rd('RX_QCNT')}" if ver >= V_RSS else f"{pt.rd('RX_QID')}"
+        print(f"port {pt.p} (QSFP{QSFP[pt.p]}): mac {mac_str(pt.mac())}, {flags}; rx_qid {rxq},"
               f" tx_qbase {pt.rd('TX_QBASE')} x {pt.rd('TX_QCNT')}; rx_path drops: bad fcs {d & 0xFFF},"
-              f" overflow {d >> 12 & 0xF}")
+              f" overflow {pt.rd('RX_OVF') if ver >= V_PAUSE else d >> 12 & 0xF}")
         c = pt.counters()
         print("  " + ", ".join(f"{k} {v}" for k, v in c.items()))
+        if ver >= V_PAUSE:
+            fc = pt.rd("PAUSE_CTRL")
+            print(f"  pause: send {fc & 1}, honour {fc >> 1 & 1}, XOFF at {fc >> 4 & 0x3FF} / XON at"
+                  f" {fc >> 16 & 0x3FF} beats of 128 B; RXQ_PEAK {pt.rd('RXQ_PEAK')} beats; "
+                  + ", ".join(f"{k} {pt.c64(o)}" for k, o in P64_PAUSE.items()))
         pt.phy_show()
     return 0
 
@@ -301,7 +327,11 @@ def cmd_up(nic, args):
     200G port is often FEC lane-locked but not aligned (rx fec 0x3c); the DCMAC reset
     sequence (--recover mixed, the old default) does not clear that and puts working
     ports into the same state. As qsfp_loop.py bring_up (slash-qsfp4 3ba52a21),
-    measured 2026-11-15 on the same QSFP0-QSFP2 cable: gt up within 3 tries in 20/20."""
+    measured 2026-11-15 on the same QSFP0-QSFP2 cable: gt up within 3 tries in 20/20.
+    --recover rx: only the RX reset of the down port, no TX reset anywhere. Card to card
+    (fpga1608, 2026-12-01) a GT TX reset of one card left the other card's RX without any
+    FEC lock (rx fec 0x00) through 10 RX resets until `speed` reconfigured the sender: bring
+    the first card up with the default, then the second with --recover rx."""
     nic.check_id()
     ports = [nic.ports[p] for p in args.port]
     peer = {p.p: (p if args.self else nic.ports[1 - p.p]) for p in ports}
@@ -313,7 +343,12 @@ def cmd_up(nic, args):
             return 0
         if attempt == args.tries:
             break
-        if args.recover == "gt":
+        if args.recover == "rx":
+            print(f"try {attempt + 1}/{args.tries}: RX reset of {[p.p for p in down]} " +
+                  ", ".join(f"(port {p.p} rx fec {p.link()[2]:#04x})" for p in down), flush=True)
+            for p in down:
+                p.rx_reset()
+        elif args.recover == "gt":
             senders = sorted({peer[p.p].p for p in down})
             print(f"try {attempt + 1}/{args.tries}: GT TX reset of port(s) {senders}, RX reset of "
                   f"{[p.p for p in down]} " + ", ".join(f"(port {p.p} rx fec {p.link()[2]:#04x})" for p in down),
@@ -519,6 +554,8 @@ def cmd_send(nic, args):
             pt.wr("TX_QBASE", q.qid)
             pt.wr("TX_QCNT", 1)
             pt.wr("RX_QID", q.qid)
+            if nic.rd("VERSION") >= V_RSS:
+                pt.wr("RX_QCNT", 1)                      # the netdevs may have left their queue count
             pt.wr("PCTRL", 0b00011)                      # rx_en, tx_en; no promisc, no hairpin
         dst = b.mac()
         exp = frames(n, args.len, dst, a.mac(), args.seed)
@@ -611,8 +648,9 @@ def main():
     s.add_argument("--self", action="store_true", help="each port is its own peer (GT loopback)")
     s.add_argument("--tries", type=int, default=10)
     s.add_argument("--wait", type=float, default=2.0)
-    s.add_argument("--recover", choices=["gt", "serdes", "mixed"], default="gt",
-                   help="gt: GT TX reset of the sender + RX reset (default); mixed: the old one")
+    s.add_argument("--recover", choices=["gt", "rx", "serdes", "mixed"], default="gt",
+                   help="gt: GT TX reset of the sender + RX reset (default); rx: RX reset only "
+                        "(second card of a card-to-card link); mixed: the old one")
     s = sub.add_parser("speed")
     s.add_argument("rate", type=int, choices=(100, 200))
     s.add_argument("--port", type=int, nargs="+", choices=(0, 1), required=True)
