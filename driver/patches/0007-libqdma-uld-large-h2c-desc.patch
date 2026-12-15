@@ -1,0 +1,54 @@
+# ##################################################################################################
+#  The MIT License (MIT)
+#  Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+#
+#  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+#  and associated documentation files (the "Software"), to deal in the Software without restriction,
+#  including without limitation the rights to use, copy, modify, merge, publish, distribute,
+#  sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+#  furnished to do so, subject to the following conditions:
+#
+#  The above copyright notice and this permission notice shall be included in all copies or
+#  substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+# NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+# DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# ##################################################################################################
+
+SLASH local modification to the pinned QDMA submodule (libqdma).
+
+libqdma: uld_service queues take ST H2C descriptors longer than a page
+
+An ST H2C descriptor is one packet on the stream (internal mode, no
+multi-descriptor packets), and libqdma cuts a request into descriptors of at
+most min(ep_addr, PAGE_SIZE) bytes. The SLASH netdev (slash_nic.c) sends
+jumbo frames (up to 9018 B) from one physically contiguous buffer and needs
+them as one descriptor.
+
+- For queues with conf.uld_service (patch 0005) the cut is at
+  min(ep_addr, 0xFFFF), the descriptor's 16-bit length. All other queues are
+  unchanged.
+
+Applies on top of 0006-libqdma-cpm5-error-process.patch.
+Generated against qdma_drv @ 03ac7f3 (pinned submodule commit).
+diff -ru a/qdma_descq.c b/qdma_descq.c
+--- a/qdma_descq.c
++++ b/qdma_descq.c
+@@ -554,8 +554,13 @@
+ 		unsigned int desc_max = descq->avail;
+ 		unsigned int data_cnt = 0;
+ 		unsigned int desc_cnt = 0;
++		/* uld_service queues (SLASH netdev): one descriptor per
++		 * frame, up to the 16-bit descriptor length
++		 */
+ 		unsigned int pktsz = req->ep_addr ?
+-				min_t(unsigned int, req->ep_addr, PAGE_SIZE) :
++				min_t(unsigned int, req->ep_addr,
++				      descq->conf.uld_service ? 0xFFFFU :
++				      PAGE_SIZE) :
+ 				PAGE_SIZE;
+ 		int i = 0;
+ 		int rv;

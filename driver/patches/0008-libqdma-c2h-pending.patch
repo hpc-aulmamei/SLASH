@@ -1,0 +1,108 @@
+# ##################################################################################################
+#  The MIT License (MIT)
+#  Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+#
+#  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+#  and associated documentation files (the "Software"), to deal in the Software without restriction,
+#  including without limitation the rights to use, copy, modify, merge, publish, distribute,
+#  sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+#  furnished to do so, subject to the following conditions:
+#
+#  The above copyright notice and this permission notice shall be included in all copies or
+#  substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+# NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+# DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# ##################################################################################################
+
+SLASH local modification to the pinned QDMA submodule (libqdma).
+
+libqdma: qdma_queue_c2h_pending(), a lock-free peek at an ST C2H queue
+
+The SLASH netdev (slash_nic.c) polls its queues from an hrtimer that
+schedules one NAPI context per queue. Scheduling every queue on every tick
+wakes all the NAPI threads 20000 times a second while the link is idle; the
+timer only needs to know whether a queue has a new completion entry.
+
+- qdma_queue_c2h_pending(dev_hndl, qhndl): 1 when the completion entry at
+  the queue's completion CIDX has the queue's current color (written by the
+  hardware, not yet serviced), else 0. Reads only; safe from any context
+  while the queue exists. The answer may be stale.
+
+Applies on top of 0007-libqdma-uld-large-h2c-desc.patch.
+Generated against qdma_drv @ 03ac7f3 (pinned submodule commit).
+diff -ru a/libqdma_export.c b/libqdma_export.c
+--- a/libqdma_export.c
++++ b/libqdma_export.c
+@@ -2639,6 +2639,45 @@
+ 	return 0;
+ }
+ 
++/*****************************************************************************/
++/**
++ * qdma_queue_c2h_pending() - is the next completion entry of an ST C2H queue
++ *	already written? Lock-free peek for a poller deciding whether to
++ *	service the queue; the answer may be stale (the queue's user services
++ *	it concurrently), so a false negative only delays the service.
++ *
++ * @param[in]	dev_hndl:	hndl retured from qdma_device_open()
++ * @param[in]	id:		queue hndl returned from qdma_queue_add()
++ *
++ * @return	1: an entry is pending, 0: none (or not an online ST C2H queue)
++ *****************************************************************************/
++int qdma_queue_c2h_pending(unsigned long dev_hndl, unsigned long id)
++{
++	struct xlnx_dma_dev *xdev = (struct xlnx_dma_dev *)dev_hndl;
++	struct qdma_descq *descq;
++	unsigned int cidx, rngsz;
++	const u8 *ring;
++	u64 w0;
++	u8 color;
++
++	if (!xdev)
++		return 0;
++	descq = qdma_device_get_descq_by_id(xdev, id, NULL, 0, 0);
++	if (!descq || !descq->conf.st || descq->conf.q_type != Q_C2H ||
++			READ_ONCE(descq->q_state) != Q_STATE_ONLINE)
++		return 0;
++	ring = READ_ONCE(descq->desc_cmpt);
++	cidx = READ_ONCE(descq->cidx_cmpt);
++	rngsz = descq->conf.rngsz_cmpt;
++	if (!ring || cidx >= rngsz)
++		return 0;
++	color = descq->color;
++	barrier();
++	w0 = le64_to_cpu(READ_ONCE(*(const __le64 *)(ring +
++				cidx * descq->cmpt_entry_len)));
++	return ((w0 & F_C2H_CMPT_ENTRY_F_COLOR) ? 1 : 0) == color;
++}
++
+ #ifdef TANDEM_BOOT_SUPPORTED
+ /*****************************************************************************/
+ /**
+diff -ru a/libqdma_export.h b/libqdma_export.h
+--- a/libqdma_export.h
++++ b/libqdma_export.h
+@@ -1645,6 +1645,19 @@
+ 
+ /*****************************************************************************/
+ /**
++ * Peek: is the next completion entry of an ST C2H queue written? (lock-free,
++ * may be stale; for a poller deciding whether to service the queue)
++ *
++ * @param dev_hndl	dev_hndl returned from qdma_device_open()
++ * @param id		queue hndl returned from qdma_queue_add()
++ *
++ * Return:	1 pending, 0 none or not an online ST C2H queue
++ *
++ *****************************************************************************/
++int qdma_queue_c2h_pending(unsigned long dev_hndl, unsigned long id);
++
++/*****************************************************************************/
++/**
+  * Display the interrupt ring info of a vector
+  *
+  * @param dev_hndl	dev_hndl returned from qdma_device_open()

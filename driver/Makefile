@@ -66,6 +66,16 @@ SLASH_HAVE_URING_CMD ?= n
 SLASH_HAVE_URING_SQE_CMD ?= n
 SLASH_HAVE_CLASS_CREATE_ONE_ARG ?= n
 SLASH_HAVE_CLASS_DEVNODE_CONST ?= n
+# slash_nic.c (netdevs for the NIC RM)
+SLASH_HAVE_HRTIMER_SETUP ?= n
+SLASH_HAVE_TSO_MAX_SEGS ?= n
+SLASH_HAVE_ETH_HW_ADDR_SET ?= n
+SLASH_HAVE_NAPI_ADD_NO_WEIGHT ?= n
+SLASH_HAVE_DEV_SET_THREADED ?= n
+SLASH_HAVE_NAPI_THREADED_ENUM ?= n
+SLASH_HAVE_ETHTOOL_KRINGPARAM ?= n
+SLASH_HAVE_ETHTOOL_RXFH_PARAM ?= n
+SLASH_HAVE_SKB_COPY_CSUM_4ARG ?= n
 
 # Set GCOV=1 to instrument the module for kernel gcov coverage.
 # Not set by default — never enable this in production builds.
@@ -104,6 +114,36 @@ endif
 
 ifeq ($(SLASH_HAVE_CLASS_DEVNODE_CONST),y)
 ccflags-y += -DSLASH_HAVE_CLASS_DEVNODE_CONST
+endif
+
+# slash_nic.c: kernel networking API variants, probed rather than version-checked
+# (distribution kernels backport them)
+ifeq ($(SLASH_HAVE_HRTIMER_SETUP),y)
+ccflags-y += -DSLASH_HAVE_HRTIMER_SETUP
+endif
+ifeq ($(SLASH_HAVE_TSO_MAX_SEGS),y)
+ccflags-y += -DSLASH_HAVE_TSO_MAX_SEGS
+endif
+ifeq ($(SLASH_HAVE_ETH_HW_ADDR_SET),y)
+ccflags-y += -DSLASH_HAVE_ETH_HW_ADDR_SET
+endif
+ifeq ($(SLASH_HAVE_NAPI_ADD_NO_WEIGHT),y)
+ccflags-y += -DSLASH_HAVE_NAPI_ADD_NO_WEIGHT
+endif
+ifeq ($(SLASH_HAVE_DEV_SET_THREADED),y)
+ccflags-y += -DSLASH_HAVE_DEV_SET_THREADED
+endif
+ifeq ($(SLASH_HAVE_NAPI_THREADED_ENUM),y)
+ccflags-y += -DSLASH_HAVE_NAPI_THREADED_ENUM
+endif
+ifeq ($(SLASH_HAVE_ETHTOOL_KRINGPARAM),y)
+ccflags-y += -DSLASH_HAVE_ETHTOOL_KRINGPARAM
+endif
+ifeq ($(SLASH_HAVE_ETHTOOL_RXFH_PARAM),y)
+ccflags-y += -DSLASH_HAVE_ETHTOOL_RXFH_PARAM
+endif
+ifeq ($(SLASH_HAVE_SKB_COPY_CSUM_4ARG),y)
+ccflags-y += -DSLASH_HAVE_SKB_COPY_CSUM_4ARG
 endif
 
 # Optional io_uring uring_cmd async transfer path. Probed by kcompat; absent on

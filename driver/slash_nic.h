@@ -21,8 +21,8 @@
  * A card's netdevs exist only while PF1 and PF2 are both bound and the user
  * attached the NIC (`echo 1 > /sys/bus/pci/devices/<PF2>/nic`) after the NIC
  * RM identified itself. Removing either function (any RM reload) detaches.
- * While attached, the netdevs own PF1 qpair ids 248..251 (H2C 248 + port,
- * C2H 250 + port).
+ * While attached, the netdevs own PF1 qpair ids 224..255 (port p: queue pairs
+ * 224 + 16 p .. 224 + 16 p + nic_queues - 1, H2C and C2H on the same id).
  */
 
 #ifndef SLASH_NIC_H
